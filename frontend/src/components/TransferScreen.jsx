@@ -169,6 +169,8 @@ export default function TransferScreen({
     ? `${detectedGeo.city} (${detectedGeo.isGps ? 'GPS' : (detectedGeo.ip === '127.0.0.1' ? 'Local' : 'IP Real')})`
     : currentNode.name;
   const isAnomalousLocation = selectedNodeKey !== 'REAL';
+  // Bloqueo estricto (>= 20 km) cuando hay GPS real o se selecciona un nodo VPN/simulado de la demo
+  const isStrictGeo = isAnomalousLocation || detectedGeo.isGps;
 
   // Efecto: Cuando el celular tiene 9 dígitos, consultar MySQL automáticamente
   useEffect(() => {
@@ -228,10 +230,10 @@ export default function TransferScreen({
         latitude: activeLat,
         longitude: activeLng,
         clientIp: detectedGeo.ip,
-        isGps: selectedNodeKey === 'REAL' && detectedGeo.isGps
+        isGps: isStrictGeo
       });
     }
-  }, [amount, selectedTime, isFrequentContact, activeLocationStr, activeLat, activeLng, detectedGeo.ip, selectedNodeKey, detectedGeo.isGps, onInputChange]);
+  }, [amount, selectedTime, isFrequentContact, activeLocationStr, activeLat, activeLng, detectedGeo.ip, isStrictGeo, onInputChange]);
 
   const fallbackUserAvg = user?.phone === '971889922' ? 30.0 : (user?.phone === '987654321' ? 118.04 : 80.0);
   const userAvg = typeof user?.avg_monto === 'number' && user.avg_monto > 0 ? user.avg_monto : fallbackUserAvg;
@@ -327,7 +329,7 @@ export default function TransferScreen({
       latitude: activeLat,
       longitude: activeLng,
       clientIp: detectedGeo.ip,
-      isGps: selectedNodeKey === 'REAL' && detectedGeo.isGps,
+      isGps: isStrictGeo,
       riskResult: currentRisk
     });
   };
