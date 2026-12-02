@@ -4,6 +4,9 @@
 -- SERVIDOR: localhost:3306 | USUARIO: root
 -- =============================================================================
 
+SET NAMES utf8mb4;
+SET CHARACTER SET utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS `guardianpay_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE `guardianpay_db`;
 

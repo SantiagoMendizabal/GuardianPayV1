@@ -5,7 +5,8 @@ import random
 from datetime import datetime, timedelta
 from typing import Optional, Union, List, Dict, Any
 
-from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi import FastAPI, HTTPException, Depends, Query, BackgroundTasks, Request
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -29,6 +30,21 @@ if sys.stdout and hasattr(sys.stdout, "reconfigure"):
 from database import engine, Base, SessionLocal, get_db
 from models import User, Transaction, AuditoriaIA, ContactoFrecuente, Usuario, Transferencia
 from init_db import init_db
+from services.mailer import (
+    verify_freeze_token,
+    send_transfer_receipt,
+    send_fraud_alert_email,
+    send_freeze_confirmation_email
+)
+from services.geo_service import (
+    extract_client_ip,
+    resolve_ip_geolocation,
+    haversine_distance_km,
+    resolve_coordinates_for_location_string,
+    evaluate_impossible_travel,
+    DEFAULT_BASE_GEO,
+    KNOWN_NODES
+)
 import hashlib
 
 def hash_pin(pin: str) -> str:
@@ -132,6 +148,7 @@ class PredictionResponse(BaseModel):
     modelConfidence: str
     modelVersion: str
     executionTimeMs: float
+    impossibleTravelData: Optional[Dict[str, Any]] = None
 
 
 class RegisterRequest(BaseModel):
@@ -160,6 +177,7 @@ class VerifyBiometricsRequest(BaseModel):
     phone: str = Field(..., min_length=9, max_length=9, description="Teléfono celular del emisor", example="987654321")
     embedding: List[float] = Field(..., description="Vector facial extraído en vivo frente a la WebCam")
     threshold: Optional[float] = Field(0.85, ge=0.50, le=0.99, description="Umbral mínimo de similitud del coseno (por defecto 85%)")
+    monto: Optional[float] = Field(0.0, description="Monto de la transacción asociada al desafío")
 
 
 class TransferExecutionRequest(BaseModel):
@@ -169,6 +187,11 @@ class TransferExecutionRequest(BaseModel):
     hora: str = Field("14:30", example="14:30")
     location: str = Field("Arequipa", example="Arequipa")
     force_approve: Optional[bool] = Field(False, description="Aprobación forzada tras escaneo biométrico exitoso")
+    latitude: Optional[float] = Field(None, example=-16.409047, description="Latitud real o simulada del cliente")
+    longitude: Optional[float] = Field(None, example=-71.537451, description="Longitud real o simulada del cliente")
+    client_ip: Optional[str] = Field(None, example="190.237.12.45", description="IP del cliente detectada en frontend")
+    is_gps: Optional[bool] = Field(False, description="True si las coordenadas provienen del GPS del navegador")
+    simulated_delta_minutes: Optional[float] = Field(None, description="Delta simulado en minutos para demostración de viaje imposible")
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +237,7 @@ def compute_ai_risk(
         "es_madrugada": es_madrugada,
         "es_contacto_nuevo": es_contacto,
         "es_ubicacion_inusual": es_ubicacion,
-        "saldo_previo": saldo_val,
+        "saldo_previo": min(float(saldo_val), 4500.0),
         "intentos_fallidos": intentos_val
     }])[features_list]
 
@@ -564,10 +587,30 @@ def predict_fraud_endpoint(tx: TransactionRequest):
     )
 
 
+@app.get("/api/v1/geo/current")
+def get_current_geo(request: Request):
+    """
+    Detecta la IP real del cliente (X-Forwarded-For o host)
+    y consulta GeoIP con timeout <= 0.8s y caché en memoria.
+    """
+    client_ip = extract_client_ip(request)
+    geo_data = resolve_ip_geolocation(client_ip)
+    return {
+        "success": True,
+        "client_ip": client_ip,
+        "geo": geo_data
+    }
+
+
 @app.post("/api/v1/transfer")
 @app.post("/api/v1/transferir")
 @app.post("/api/v1/transferencias")
-def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(get_db)):
+def execute_transfer(
+    payload: TransferExecutionRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
     """
     Transferencia bancaria atómica entre dos usuarios registrados en MySQL.
     1. Verifica existencia de emisor y receptor en MySQL.
@@ -634,33 +677,66 @@ def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(ge
     ).all()
     avg_monto = (sum(t.amount for t in all_past_tx) / len(all_past_tx)) if all_past_tx else 80.0
 
-    # 4.3 Detección de "Viaje Imposible" (Impossible Travel Velocity)
+    # Última transacción del emisor (para comparar ubicación previa)
     last_tx = db.query(Transaction).filter(
         Transaction.sender_id == sender.id,
         Transaction.status == "COMPLETADO"
     ).order_by(Transaction.id.desc()).first()
 
+    # 4.3 Detección Cinemática de "Viaje Imposible" con Haversine real (Incremento 3)
+    client_ip = (payload.client_ip or "").strip() or extract_client_ip(request)
+
+    if payload.latitude is not None and payload.longitude is not None:
+        curr_lat = float(payload.latitude)
+        curr_lng = float(payload.longitude)
+        curr_loc_name = payload.location or "Ubicación Actual"
+    else:
+        resolved_geo = resolve_ip_geolocation(client_ip)
+        if resolved_geo and not resolved_geo.get("is_local"):
+            curr_lat = float(resolved_geo["lat"])
+            curr_lng = float(resolved_geo["lng"])
+            curr_loc_name = resolved_geo.get("city") or payload.location
+        else:
+            curr_lat, curr_lng, curr_loc_name = resolve_coordinates_for_location_string(payload.location)
+
     impossible_travel = False
     travel_detail = ""
-    if last_tx and last_tx.location_str and last_tx.created_at:
-        min_elapsed = max(0.5, (now_utc - last_tx.created_at).total_seconds() / 60.0)
-        loc_prev = (last_tx.location_str or "").strip().lower()
-        loc_curr = (payload.location or "").strip().lower()
+    travel_data = None
 
-        if loc_prev and loc_curr and loc_prev != loc_curr:
-            dist_map = {
-                ("arequipa", "lima"): 1010,
-                ("lima", "arequipa"): 1010,
-                ("arequipa", "ip extranjera"): 4500,
-                ("ip extranjera", "arequipa"): 4500,
-                ("lima", "ip extranjera"): 4500,
-                ("ip extranjera", "lima"): 4500
-            }
-            km = dist_map.get((loc_prev, loc_curr), 800)
-            # Si el cambio ocurrió en menos de 60 minutos, es físicamente imposible viajar esa distancia
-            if min_elapsed < 60:
-                impossible_travel = True
-                travel_detail = f"Transacción previa en {last_tx.location_str} hace {int(min_elapsed)} min y ahora en {payload.location} ({km} km). Velocidad físicamente imposible."
+    has_demo_delta = payload.simulated_delta_minutes is not None and float(payload.simulated_delta_minutes) > 0
+    if (last_tx and last_tx.created_at) or has_demo_delta:
+        if last_tx and last_tx.created_at:
+            prev_lat = getattr(last_tx, "latitude", None)
+            prev_lng = getattr(last_tx, "longitude", None)
+            if prev_lat is None or prev_lng is None:
+                prev_lat, prev_lng, _ = resolve_coordinates_for_location_string(last_tx.location_str)
+            prev_origin_name = last_tx.location_str or "Arequipa Centro"
+            effective_prev_time = (
+                now_utc - timedelta(minutes=float(payload.simulated_delta_minutes))
+                if has_demo_delta
+                else last_tx.created_at
+            )
+        else:
+            prev_lat = DEFAULT_BASE_GEO["lat"]
+            prev_lng = DEFAULT_BASE_GEO["lng"]
+            prev_origin_name = "Arequipa Centro"
+            effective_prev_time = now_utc - timedelta(minutes=float(payload.simulated_delta_minutes))
+
+        travel_data = evaluate_impossible_travel(
+            prev_lat=prev_lat,
+            prev_lng=prev_lng,
+            prev_time=effective_prev_time,
+            curr_lat=curr_lat,
+            curr_lng=curr_lng,
+            curr_time=now_utc,
+            origin_name=prev_origin_name,
+            dest_name=curr_loc_name,
+            is_gps=bool(payload.is_gps)
+        )
+
+        if travel_data["impossible_travel"]:
+            impossible_travel = True
+            travel_detail = travel_data["detail"]
 
     # 4.4 Contacto frecuente
     previous_transfers_count = db.query(Transaction).filter(
@@ -701,11 +777,11 @@ def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(ge
 
     # 6. Intercepción por fraude si es crítico y no viene con validación biométrica forzada
     if risk_eval.isBlocked and not payload.force_approve:
-        # Registrar auditoría de bloqueo en MySQL
+        # Registrar auditoría de intercepción en MySQL (Desafío biométrico pendiente)
         try:
             blocked_audit = AuditoriaIA(
                 user_id=sender.id,
-                operation_code="BLOQUEADO-BIOMETRIA",
+                operation_code=f"RETO-BIO-{int(datetime.utcnow().timestamp())}",
                 monto_evaluado=payload.amount,
                 hora_transaccion=payload.hora,
                 es_madrugada=es_madrugada,
@@ -721,12 +797,26 @@ def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(ge
         except Exception:
             db.rollback()
 
+        # Enviar Correo 2: Alerta urgente + Magic Link en segundo plano
+        if sender.email:
+            anomalies_desc = [a.description for a in risk_eval.activeAnomalies] if hasattr(risk_eval, 'activeAnomalies') else []
+            background_tasks.add_task(
+                send_fraud_alert_email,
+                to_email=sender.email,
+                phone=sender.phone,
+                amount=payload.amount,
+                hora=payload.hora,
+                location=payload.location,
+                reasons=anomalies_desc
+            )
+
         return {
             "success": False,
             "is_blocked": True,
             "decision": "DESAFIO_BIOMETRICO",
             "message": "Operación interceptada por sospecha de fraude bancario.",
             "risk_result": risk_eval.dict(),
+            "impossible_travel_data": travel_data,
             "recipient": {
                 "name": recipient.name,
                 "phone": recipient.phone
@@ -746,6 +836,9 @@ def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(ge
             amount=payload.amount,
             time_str=payload.hora,
             location_str=payload.location,
+            latitude=curr_lat,
+            longitude=curr_lng,
+            ip_address=client_ip,
             is_frequent_contact=is_frequent,
             risk_score=risk_eval.score,
             risk_level=risk_eval.riskLevel,
@@ -756,6 +849,7 @@ def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(ge
         db.add(new_tx)
 
         # 8. Registrar en tabla 'auditoria_ia'
+        final_decision = "APROBADO_BIOMETRIA" if payload.force_approve else risk_eval.decision
         audit_entry = AuditoriaIA(
             user_id=sender.id,
             operation_code=random_code,
@@ -766,7 +860,7 @@ def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(ge
             es_ubicacion_inusual=es_ubicacion,
             score_obtenido=risk_eval.score,
             nivel_riesgo=risk_eval.riskLevel,
-            decision_ia=risk_eval.decision,
+            decision_ia=final_decision,
             tiempo_inferencia_ms=risk_eval.executionTimeMs
         )
         db.add(audit_entry)
@@ -796,13 +890,25 @@ def execute_transfer(payload: TransferExecutionRequest, db: Session = Depends(ge
         print(f"   • Receptor: {recipient.name} ({recipient.phone}) | Nuevo saldo: S/ {recipient.balance:.2f}")
         print(f"   • Registrado en 'auditoria_ia' y 'contactos_frecuentes' | Score: {risk_eval.score}/100\n")
 
+        # Enviar Correo 1: Comprobante digital de transferencia exitosa en segundo plano
+        if sender.email:
+            background_tasks.add_task(
+                send_transfer_receipt,
+                to_email=sender.email,
+                recipient_name=recipient.name,
+                amount=payload.amount,
+                op_code=random_code,
+                hora=payload.hora
+            )
+
         return {
             "success": True,
             "is_blocked": False,
             "message": "Transferencia realizada con éxito.",
             "transaction": new_tx.to_dict(current_user_id=sender.id),
             "sender_new_balance": round(sender.balance, 2),
-            "risk_result": risk_eval.dict()
+            "risk_result": risk_eval.dict(),
+            "impossible_travel_data": travel_data
         }
     except Exception as err:
         db.rollback()
@@ -834,19 +940,19 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
             "mensaje": "Sin datos aún"
         }
 
-    # Conteo por nivel de decisión (Intercepción: DESAFIO_BIOMETRICO o Score >= 70%)
+    # Conteo por nivel de decisión (Intercepción real: DESAFIO_BIOMETRICO, TRANSACCION_BLOQUEADA_BIOMETRIA o CONGELAMIENTO_POR_EMAIL)
     bloqueados = db.query(AuditoriaIA).filter(
-        (AuditoriaIA.decision_ia == "DESAFIO_BIOMETRICO") | 
-        (AuditoriaIA.score_obtenido >= 70.0)
+        (AuditoriaIA.decision_ia.in_(["DESAFIO_BIOMETRICO", "TRANSACCION_BLOQUEADA_BIOMETRIA", "CONGELAMIENTO_POR_EMAIL"])) |
+        ((AuditoriaIA.score_obtenido >= 70.0) & (AuditoriaIA.decision_ia != "APROBADO_BIOMETRIA"))
     ).count()
     
     aprobados = total_evaluaciones - bloqueados
     tasa_fraude = round((bloqueados / total_evaluaciones) * 100, 2)
 
-    # Conteo de variables detonantes en transacciones interceptadas (Riesgo >= 70% o DESAFIO_BIOMETRICO)
+    # Conteo de variables detonantes en transacciones interceptadas
     fraudes = db.query(AuditoriaIA).filter(
-        (AuditoriaIA.decision_ia == "DESAFIO_BIOMETRICO") |
-        (AuditoriaIA.score_obtenido >= 70.0)
+        (AuditoriaIA.decision_ia.in_(["DESAFIO_BIOMETRICO", "TRANSACCION_BLOQUEADA_BIOMETRIA", "CONGELAMIENTO_POR_EMAIL"])) |
+        ((AuditoriaIA.score_obtenido >= 70.0) & (AuditoriaIA.decision_ia != "APROBADO_BIOMETRIA"))
     ).all()
     
     conteo_madrugada = sum(1 for f in fraudes if f.es_madrugada == 1)
@@ -873,8 +979,8 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
         },
         {
             "id": "monto",
-            "variable": "Monto Elevado (> S/ 200)",
-            "descripcion": "Importes por encima del umbral seguro",
+            "variable": "Monto Crítico / Inusual",
+            "descripcion": "Importes que superan el promedio del usuario o umbral bancario",
             "casos": conteo_monto_alto,
             "porcentaje": round((conteo_monto_alto / denominador) * 100, 1)
         },
@@ -902,6 +1008,9 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
         u_dict = a.to_dict()
         u_dict["userName"] = a.user.name if a.user else "Usuario"
         u_dict["userPhone"] = a.user.phone if a.user else ""
+        user_avg = float(a.user.avg_monto) if (a.user and hasattr(a.user, 'avg_monto') and a.user.avg_monto) else 80.0
+        monto_float = float(a.monto_evaluado or 0.0)
+        u_dict["esMontoElevado"] = (monto_float > 200.0) or (monto_float >= (user_avg * 1.8) and monto_float > 50.0)
         u_dict["esMadrugada"] = bool(a.es_madrugada)
         u_dict["esContactoNuevo"] = bool(a.es_contacto_nuevo)
         u_dict["esUbicacionInusual"] = bool(a.es_ubicacion_inusual)
@@ -915,6 +1024,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
             "tasa_fraude_pct": tasa_fraude,
             "latencia_promedio_ms": round(float(avg_latency), 2)
         },
+        "modelo": metadata,
         "ranking_variables_fraude": variables_ranking,
         "variable_mas_critica": var_mas_critica,
         "ultimas_auditorias": ultimas_data
@@ -1013,7 +1123,11 @@ def enroll_facial_biometrics(payload: EnrollBiometricsRequest, db: Session = Dep
 
 @app.post("/api/v1/biometria/verificar")
 @app.post("/api/v1/auth/verify-face")
-def verify_facial_biometrics(payload: VerifyBiometricsRequest, db: Session = Depends(get_db)):
+def verify_facial_biometrics(
+    payload: VerifyBiometricsRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
     """
     Verificación biométrica en vivo ante intercepción de fraude (Step-Up 2FA).
     Compara el vector en vivo frente a la WebCam contra el vector enrolado en MySQL.
@@ -1095,10 +1209,11 @@ def verify_facial_biometrics(payload: VerifyBiometricsRequest, db: Session = Dep
             user.bloqueos_transaccion_consecutivos = new_consecutive_blocks
 
             # Registro de auditoría bancaria de transacción bloqueada por biometría
+            monto_bloqueo = float(payload.monto or 0.0)
             blocked_audit = AuditoriaIA(
                 user_id=user.id,
                 operation_code=f"BLOQ-BIO-{int(datetime.utcnow().timestamp())}",
-                monto_evaluado=0.0,
+                monto_evaluado=monto_bloqueo,
                 hora_transaccion=datetime.utcnow().strftime("%H:%M"),
                 es_madrugada=0,
                 es_contacto_nuevo=1,
@@ -1116,6 +1231,21 @@ def verify_facial_biometrics(payload: VerifyBiometricsRequest, db: Session = Dep
                 user.bloqueada_hasta = datetime.utcnow() + timedelta(hours=24)
                 account_frozen = True
                 frozen_until = user.bloqueada_hasta.isoformat()
+
+            # Enviar Correo 2: Alerta urgente tras 3 fallos biométricos
+            if user.email:
+                background_tasks.add_task(
+                    send_fraud_alert_email,
+                    to_email=user.email,
+                    phone=user.phone,
+                    amount=monto_bloqueo,
+                    hora=datetime.utcnow().strftime("%H:%M"),
+                    location="Dispositivo Móvil / WebCam",
+                    reasons=[
+                        "3 intentos fallidos de reconocimiento facial biométrico",
+                        "Interrupción preventiva de transferencia por seguridad bancaria"
+                    ]
+                )
 
         db.commit()
         db.refresh(user)
@@ -1199,3 +1329,110 @@ def get_biometric_status(phone: str, db: Session = Depends(get_db)):
         "biometria_activa": user.biometria_activa,
         "enrolled_at": user.fecha_enrolamiento.isoformat() if user.fecha_enrolamiento else None
     }
+
+
+# ==============================================================================
+# ENDPOINT DE CONGELAMIENTO DE EMERGENCIA (MAGIC LINK POR CORREO)
+# ==============================================================================
+@app.get("/api/v1/auth/emergency-freeze", response_class=HTMLResponse)
+def emergency_freeze_account(
+    token: str = Query(..., description="Token seguro firmado con HMAC-SHA256"),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+    db: Session = Depends(get_db)
+):
+    """
+    Magic Link de emergencia enviado por correo electrónico:
+    1. Verifica la firma HMAC-SHA256 y la expiración (máx 30 min).
+    2. Actualiza en MySQL: cuenta_bloqueada = True y bloqueada_hasta = now + 24h.
+    3. Registra el evento en auditoria_ia con decision_ia = CONGELAMIENTO_POR_EMAIL.
+    4. Envía el Correo 3 de confirmación en background.
+    5. Devuelve una página HTML limpia confirmando el bloqueo preventivo.
+    """
+    res = verify_freeze_token(token)
+    if not res.get("valid"):
+        reason = res.get("reason", "Enlace inválido o expirado.")
+        html_error = f"""
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><title>Error de Seguridad - GuardianPay</title></head>
+        <body style="font-family: Arial, sans-serif; background: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0;">
+          <div style="max-width: 450px; background: white; padding: 32px; border-radius: 20px; border: 1px solid #e2e8f0; text-align: center; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.05);">
+            <div style="font-size: 48px; margin-bottom: 12px;">⚠️</div>
+            <h2 style="color: #0f172a; margin: 0 0 8px 0; font-size: 20px;">Enlace No Válido o Expirado</h2>
+            <p style="color: #64748b; font-size: 14px; line-height: 1.5;">{reason}</p>
+            <p style="color: #94a3b8; font-size: 12px; margin-top: 20px;">Por seguridad los enlaces de emergencia caducan tras 30 minutos.</p>
+          </div>
+        </body>
+        </html>
+        """
+        return HTMLResponse(content=html_error, status_code=403)
+
+    phone = res["phone"]
+    user = db.query(User).filter(User.phone == phone).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+    user.cuenta_bloqueada = True
+    user.bloqueada_hasta = datetime.utcnow() + timedelta(hours=24)
+
+    try:
+        freeze_audit = AuditoriaIA(
+            user_id=user.id,
+            operation_code=f"FREEZE-{int(datetime.utcnow().timestamp())}",
+            monto_evaluado=0.0,
+            hora_transaccion=datetime.utcnow().strftime("%H:%M"),
+            es_madrugada=0,
+            es_contacto_nuevo=0,
+            es_ubicacion_inusual=0,
+            score_obtenido=100.0,
+            nivel_riesgo="CRÍTICO",
+            decision_ia="CONGELAMIENTO_POR_EMAIL",
+            tiempo_inferencia_ms=1.0
+        )
+        db.add(freeze_audit)
+        db.commit()
+        db.refresh(user)
+    except Exception as e:
+        db.rollback()
+        print(f"[ERROR] Error al registrar log de congelamiento: {e}")
+
+    if user.email:
+        background_tasks.add_task(send_freeze_confirmation_email, to_email=user.email, phone=user.phone)
+
+    print(f"\n🔒 [EMERGENCY FREEZE] Cuenta de {user.name} ({user.phone}) CONGELADA preventivamente por 24 horas vía Magic Link.")
+
+    html_success = f"""
+    <!DOCTYPE html>
+    <html>
+    <head><meta charset="utf-8"><title>Cuenta Congelada - GuardianPay SOC</title></head>
+    <body style="font-family: Arial, sans-serif; background: #0f172a; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; padding: 20px; box-sizing: border-box;">
+      <div style="max-width: 480px; width: 100%; background: #ffffff; padding: 36px 28px; border-radius: 24px; text-align: center; box-shadow: 0 20px 40px rgba(0,0,0,0.3);">
+        <div style="width: 64px; height: 64px; background: #fef2f2; border: 2px solid #ef4444; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 28px; margin-bottom: 16px;">
+          🔒
+        </div>
+        <h2 style="color: #0f172a; margin: 0 0 10px 0; font-size: 22px; font-weight: 900;">Cuenta Congelada Preventivamente</h2>
+        <p style="color: #475569; font-size: 14px; line-height: 1.6; margin: 0 0 20px 0;">
+          Estimado(a) <strong>{user.name}</strong>, tu cuenta vinculada al celular <strong>{user.phone}</strong> ha sido bloqueada temporalmente por <strong>24 horas</strong>.
+        </p>
+        <div style="background: #f8fafc; border-radius: 14px; padding: 16px; text-align: left; font-size: 13px; color: #334155; margin-bottom: 24px; border: 1px solid #e2e8f0;">
+          <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+            <span>🛡️</span>
+            <span><strong>Fondos Protegidos:</strong> No se permitirán transferencias salientes.</span>
+          </div>
+          <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+            <span>📋</span>
+            <span><strong>Auditoría Registrada:</strong> Evento guardado con código <code>CONGELAMIENTO_POR_EMAIL</code>.</span>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <span>⏳</span>
+            <span><strong>Desbloqueo:</strong> Automático en 24 horas o contactando a soporte de GuardianPay.</span>
+          </div>
+        </div>
+        <p style="color: #94a3b8; font-size: 11px; margin: 0;">
+          GuardianPay Cybersecurity & ML Fraud Prevention System
+        </p>
+      </div>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=html_success, status_code=200)

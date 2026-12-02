@@ -337,6 +337,35 @@ export async function buscarDestinatarioAPI(phone, senderPhone) {
 }
 
 /**
+ * Detecta la IP pública real del cliente y su geolocalización desde el backend
+ * Endpoint: GET /api/v1/geo/current
+ */
+export async function obtenerGeoActualAPI() {
+  try {
+    const res = await axios.get(`${API_BASE_URL}/api/v1/geo/current`, {
+      timeout: 3000
+    });
+    return res.data;
+  } catch (err) {
+    console.warn('[GuardianPay] Error al consultar /geo/current:', err.message);
+    return {
+      success: true,
+      client_ip: "127.0.0.1",
+      geo: {
+        ip: "127.0.0.1",
+        city: "Arequipa",
+        region: "Arequipa",
+        country: "Perú",
+        lat: -16.409047,
+        lng: -71.537451,
+        is_local: true,
+        source: "fallback_client_local"
+      }
+    };
+  }
+}
+
+/**
  * Ejecuta una transferencia atómica real en MySQL debitando emisor y acreditando receptor
  * Endpoint: POST /api/v1/transfer
  */
@@ -346,7 +375,12 @@ export async function ejecutarTransferenciaAPI({
   amount,
   hora = "14:30",
   location = "Arequipa",
-  forceApprove = false
+  forceApprove = false,
+  latitude = null,
+  longitude = null,
+  clientIp = null,
+  isGps = false,
+  simulatedDeltaMinutes = null
 }) {
   const payload = {
     sender_phone: senderPhone,
@@ -354,7 +388,14 @@ export async function ejecutarTransferenciaAPI({
     amount: parseFloat(amount),
     hora,
     location,
-    force_approve: Boolean(forceApprove)
+    force_approve: Boolean(forceApprove),
+    latitude: typeof latitude === 'number' ? latitude : null,
+    longitude: typeof longitude === 'number' ? longitude : null,
+    client_ip: clientIp,
+    is_gps: Boolean(isGps),
+    ...(typeof simulatedDeltaMinutes === 'number' && simulatedDeltaMinutes > 0
+      ? { simulated_delta_minutes: simulatedDeltaMinutes }
+      : {})
   };
 
   try {
@@ -530,12 +571,13 @@ export async function enrolarBiometriaAPI(phone, embedding, source = "GOOGLE_MED
 /**
  * Cotejo biométrico 1:1 en vivo frente a la WebCam (POST /api/v1/biometria/verificar)
  */
-export async function verificarBiometriaAPI(phone, embedding, threshold = 0.85) {
+export async function verificarBiometriaAPI(phone, embedding, threshold = 0.85, monto = 0.0) {
   try {
     const res = await axios.post(`${API_BASE_URL}/api/v1/biometria/verificar`, {
       phone,
       embedding,
-      threshold
+      threshold,
+      monto: parseFloat(monto) || 0.0
     }, {
       timeout: 5000,
       headers: { 'Content-Type': 'application/json' }
@@ -607,107 +649,19 @@ export async function desbloquearCuentaAPI(phone) {
 export async function obtenerEstadisticasDashboardAPI() {
   try {
     const res = await axios.get(`${API_BASE_URL}/api/v1/dashboard/stats`, {
-      timeout: 4000
+      timeout: 8000
     });
     return {
       success: true,
       data: res.data
     };
   } catch (error) {
-    console.warn("No se pudo obtener estadísticas del backend, usando datos analíticos de respaldo:", error);
+    console.warn("[GuardianPay] No se pudo conectar con FastAPI / MySQL:", error.message);
     return {
       success: false,
       isFallback: true,
-      data: {
-        resumen: {
-          total_operaciones: 55,
-          operaciones_aprobadas: 42,
-          transacciones_interceptadas: 13,
-          tasa_fraude_pct: 23.64,
-          latencia_promedio_ms: 18.45
-        },
-        ranking_variables_fraude: [
-          {
-            id: "madrugada",
-            variable: "Horario Nocturno (Madrugada)",
-            descripcion: "Operaciones entre 00:00 y 05:00 AM",
-            casos: 11,
-            porcentaje: 84.6
-          },
-          {
-            id: "monto",
-            variable: "Monto Elevado (> S/ 200)",
-            descripcion: "Importes por encima del umbral seguro",
-            casos: 9,
-            porcentaje: 69.2
-          },
-          {
-            id: "contacto",
-            variable: "Destinatario No Registrado",
-            descripcion: "Transferencias a números sin historial previo",
-            casos: 7,
-            porcentaje: 53.8
-          },
-          {
-            id: "ubicacion",
-            variable: "Geolocalización Anómala / IP",
-            descripcion: "Conexiones fuera de la zona habitual de Arequipa",
-            casos: 4,
-            porcentaje: 30.8
-          }
-        ],
-        variable_mas_critica: "Horario Nocturno (Madrugada)",
-        ultimas_auditorias: [
-          {
-            id: 55,
-            operationCode: "BLOQUEADO-BIOMETRIA",
-            userName: "Anthony Luque",
-            userPhone: "987654321",
-            monto: 25.0,
-            hora: "14:30",
-            score: 84.0,
-            nivelRiesgo: "CRÍTICO",
-            decision: "DESAFIO_BIOMETRICO",
-            tiempoMs: 19.2,
-            esMadrugada: false,
-            esContactoNuevo: true,
-            esUbicacionInusual: false,
-            createdAt: "Hoy, 14:30"
-          },
-          {
-            id: 54,
-            operationCode: "OP-38709393",
-            userName: "Anthony Luque",
-            userPhone: "987654321",
-            monto: 450.0,
-            hora: "03:45 AM",
-            score: 87.9,
-            nivelRiesgo: "CRÍTICO",
-            decision: "DESAFIO_BIOMETRICO",
-            tiempoMs: 22.4,
-            esMadrugada: true,
-            esContactoNuevo: true,
-            esUbicacionInusual: true,
-            createdAt: "Hoy, 03:45"
-          },
-          {
-            id: 53,
-            operationCode: "OP-30889604",
-            userName: "Carlos Mendoza",
-            userPhone: "971889922",
-            monto: 30.0,
-            hora: "15:20",
-            score: 4.2,
-            nivelRiesgo: "BAJO",
-            decision: "APROBADO",
-            tiempoMs: 14.1,
-            esMadrugada: false,
-            esContactoNuevo: false,
-            esUbicacionInusual: false,
-            createdAt: "Hoy, 15:20"
-          }
-        ]
-      }
+      error: error.message || "Error de conexión con el backend",
+      data: null
     };
   }
 }

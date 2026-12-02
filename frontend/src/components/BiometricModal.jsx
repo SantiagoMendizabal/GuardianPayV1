@@ -24,6 +24,7 @@ import {
 
 export default function BiometricModal({ 
   user, 
+  pendingTx,
   onComplete, 
   onCancel,
   onOpenEnroll,
@@ -335,7 +336,8 @@ export default function BiometricModal({
       }
 
       const userPhone = user?.phone || "987654321";
-      const res = await verificarBiometriaAPI(userPhone, finalVector, 0.85);
+      const montoEvaluado = pendingTx?.amount ? Math.abs(parseFloat(pendingTx.amount)) : (pendingTx?.payloadForApproval?.amount || 0.0);
+      const res = await verificarBiometriaAPI(userPhone, finalVector, 0.85, montoEvaluado);
 
       setProgress(100);
       setIsVerifying(false);
@@ -622,11 +624,11 @@ export default function BiometricModal({
                   </div>
                 ) : (
                   /* ⚠️ REINTENTO DISPONIBLE (INTENTO 1 o 2 DE 3) */
-                  <div className="flex flex-col items-center text-center">
-                    <div className="w-14 h-14 rounded-full bg-red-500/20 text-red-400 border border-red-500/40 flex items-center justify-center shadow-lg mb-1.5">
-                      <ShieldX className="w-8 h-8 stroke-[2.5]" />
+                  <div className="flex flex-col items-center text-center px-4">
+                    <div className="w-11 h-11 rounded-full bg-red-500/20 text-red-400 border border-red-500/40 flex items-center justify-center shadow-lg mb-1.5">
+                      <ShieldX className="w-6 h-6 stroke-[2.5]" />
                     </div>
-                    <span className="text-xs font-black text-red-400 uppercase tracking-wider">
+                    <span className="text-xs font-black text-red-400 uppercase tracking-wider leading-tight">
                       Rostro Rechazado
                     </span>
                     <span className="text-sm font-extrabold text-white">
@@ -634,7 +636,7 @@ export default function BiometricModal({
                     </span>
 
                     {/* Indicador de Intentos 1, 2, 3 */}
-                    <div className="flex items-center gap-1.5 my-1 bg-red-950/60 border border-red-800/60 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-red-300">
+                    <div className="flex items-center gap-1.5 my-1.5 bg-red-950/60 border border-red-800/60 px-2.5 py-0.5 rounded-full text-[10px] font-bold text-red-300">
                       <span>Intento {verificationResult.failedAttempts || 1} de 3</span>
                       <div className="flex items-center gap-1 ml-1">
                         <span className={`w-2 h-2 rounded-full ${(verificationResult.failedAttempts || 1) >= 1 ? 'bg-red-500' : 'bg-slate-600'}`} />
@@ -643,20 +645,12 @@ export default function BiometricModal({
                       </div>
                     </div>
 
-                    <span className="text-[10px] text-red-300 max-w-[190px] leading-tight">
+                    <span className="text-[10px] text-red-300 max-w-[175px] leading-tight">
                       {verificationResult.reason || "No coincide con el titular registrado (< 85%)"}
                     </span>
-                    <span className="text-[10px] text-amber-300 font-semibold mt-0.5">
+                    <span className="text-[10px] text-amber-300 font-semibold mt-1">
                       Queda(n) {3 - (verificationResult.failedAttempts || 1)} intento(s) antes del bloqueo.
                     </span>
-
-                    <button
-                      onClick={handleRetry}
-                      className="mt-2 px-3 py-1 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Reintentar Escaneo ({(verificationResult.failedAttempts || 1) + 1}/3)</span>
-                    </button>
                   </div>
                 )}
               </div>
@@ -694,8 +688,8 @@ export default function BiometricModal({
           </div>
         </div>
 
-        {/* Botón de Validación Inmediata */}
-        {!verificationResult && (
+        {/* Botón de Validación Inmediata o Reintento sin recortes */}
+        {!verificationResult ? (
           <button
             type="button"
             onClick={handleManualVerify}
@@ -704,6 +698,15 @@ export default function BiometricModal({
           >
             <Camera className="w-4 h-4" />
             <span>{isVerifying ? "Consultando MySQL..." : "Validar Rostro Ahora"}</span>
+          </button>
+        ) : (!verificationResult.verified && !verificationResult.transactionBlocked) && (
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="w-full max-w-xs mx-auto py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md bg-white/10 hover:bg-white/20 border border-white/20 text-white active:scale-[0.98]"
+          >
+            <RefreshCw className="w-4 h-4 text-amber-300" />
+            <span>Reintentar Escaneo ({(verificationResult.failedAttempts || 1) + 1}/3)</span>
           </button>
         )}
 

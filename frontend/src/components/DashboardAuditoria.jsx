@@ -28,6 +28,7 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
   const [data, setData] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [isFallback, setIsFallback] = useState(false);
+  const [errorMessage, setErrorMessage] = useState(null);
 
   // Funciones para enmascaramiento de privacidad (PCI-DSS / SOC Compliance)
   const maskUserName = (name) => {
@@ -66,13 +67,21 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
   // Función para cargar métricas desde FastAPI / MySQL
   const fetchStats = async () => {
     setLoading(true);
+    setErrorMessage(null);
     try {
       const result = await obtenerEstadisticasDashboardAPI();
-      setData(result.data);
-      setIsFallback(Boolean(result.isFallback));
+      if (result.success && result.data) {
+        setData(result.data);
+        setIsFallback(false);
+      } else {
+        setIsFallback(true);
+        setErrorMessage(result.error || "No se pudo sincronizar con el servidor de auditoría.");
+      }
       setLastUpdated(new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     } catch (err) {
       console.error("Error al cargar estadísticas del dashboard:", err);
+      setIsFallback(true);
+      setErrorMessage("Error de conexión con el backend.");
     } finally {
       setLoading(false);
     }
@@ -141,9 +150,9 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
 
         <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
           {isFallback ? (
-            <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+            <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5" title={errorMessage || 'Backend no disponible'}>
               <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-              <span>Modo Demostración</span>
+              <span>Sin Conexión con Backend</span>
             </div>
           ) : (
             <div className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
@@ -378,26 +387,34 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
                 <h3 className="text-base font-black text-slate-900 tracking-tight">
                   Modelo Random Forest
                 </h3>
-                <p className="text-xs text-slate-400 font-medium">GuardianShield Predictor v3.4</p>
+                <p className="text-xs text-slate-400 font-medium">
+                  {data?.modelo?.model_name || "GuardianPay-RandomForest"} v{data?.modelo?.version || "3.0.0"}
+                </p>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 pt-1">
               <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
                 <span className="text-[11px] font-bold text-slate-400 block">Bosque de Árboles</span>
-                <span className="text-lg font-black text-slate-900">120 árboles</span>
+                <span className="text-lg font-black text-slate-900">
+                  {data?.modelo?.n_estimators || 120} árboles
+                </span>
               </div>
               <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
                 <span className="text-[11px] font-bold text-slate-400 block">Métrica ROC-AUC</span>
-                <span className="text-lg font-black text-emerald-600">&ge; 0.94</span>
+                <span className="text-lg font-black text-emerald-600">
+                  {data?.modelo?.roc_auc_score ? `≥ ${data.modelo.roc_auc_score}` : "≥ 0.948"}
+                </span>
               </div>
               <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
                 <span className="text-[11px] font-bold text-slate-400 block">Recall de Fraude</span>
-                <span className="text-lg font-black text-purple-700">&ge; 91.2%</span>
+                <span className="text-lg font-black text-purple-700">
+                  {data?.modelo?.recall_fraude ? `${(data.modelo.recall_fraude * 100).toFixed(1)}%` : "93.3%"}
+                </span>
               </div>
               <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
                 <span className="text-[11px] font-bold text-slate-400 block">Balanceo SMOTE</span>
-                <span className="text-lg font-black text-blue-600">60% Ratio</span>
+                <span className="text-lg font-black text-blue-600">50% - 50%</span>
               </div>
             </div>
           </div>
@@ -447,7 +464,7 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
               <span>Datos enmascarados (Privacidad SOC)</span>
             </span>
             <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-xl">
-              10 registros
+              {ultimasAuditorias.length} registros
             </span>
           </div>
         </div>
@@ -474,8 +491,9 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
                 </tr>
               ) : (
                 ultimasAuditorias.map((item) => {
-                  const isBlocked = item.decision === 'DESAFIO_BIOMETRICO' || item.score >= 70;
-                  const isAlert = item.decision === 'APROBADO_CON_ALERTA' || (item.score >= 40 && item.score < 70);
+                  const isApprovedWithBio = item.decision === 'APROBADO_BIOMETRIA';
+                  const isBlocked = (item.decision === 'DESAFIO_BIOMETRICO' || item.decision === 'TRANSACCION_BLOQUEADA_BIOMETRIA' || item.decision === 'CONGELAMIENTO_POR_EMAIL' || item.score >= 70) && !isApprovedWithBio;
+                  const isAlert = item.decision === 'APROBADO_CON_ALERTA' || (item.score >= 40 && item.score < 70 && !isApprovedWithBio);
 
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
@@ -522,12 +540,12 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
                               Ubicación Anómala
                             </span>
                           )}
-                          {item.monto > 200 && (
+                          {(item.esMontoElevado || item.monto > 200) && (
                             <span className="text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-md">
-                              Monto &gt; S/ 200
+                              {item.monto >= 350 ? "Monto Crítico" : "Monto Inusual"}
                             </span>
                           )}
-                          {!item.esMadrugada && !item.esContactoNuevo && !item.esUbicacionInusual && item.monto <= 200 && (
+                          {!item.esMadrugada && !item.esContactoNuevo && !item.esUbicacionInusual && !item.esMontoElevado && item.monto <= 200 && (
                             <span className="text-[10px] font-medium text-slate-400">
                               Sin anomalías
                             </span>
@@ -548,7 +566,12 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
 
                       {/* Decisión IA */}
                       <td className="py-3.5 px-4 text-center">
-                        {isBlocked ? (
+                        {isApprovedWithBio ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-xl">
+                            <Fingerprint className="w-3.5 h-3.5 text-blue-600" />
+                            Aprobado (Biometría)
+                          </span>
+                        ) : isBlocked ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200 px-2.5 py-1 rounded-xl">
                             <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
                             Interceptado
@@ -568,7 +591,7 @@ export default function DashboardAuditoria({ onBack, onNavigateTransfer }) {
 
                       {/* Latencia */}
                       <td className="py-3.5 px-4 text-right font-mono text-slate-500 font-semibold">
-                        {Number(item.tiempoMs || item.tiempo_inferencia_ms || 18).toFixed(1)} ms
+                        {Number(item.tiempoMs ?? item.tiempo_inferencia_ms ?? 18).toFixed(1)} ms
                       </td>
                     </tr>
                   );

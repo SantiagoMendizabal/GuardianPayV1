@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   ArrowLeft, 
   Send, 
@@ -23,10 +23,53 @@ import {
   Activity,
   X,
   GitBranch,
-  ExternalLink
+  ExternalLink,
+  Navigation,
+  Crosshair,
+  Compass
 } from 'lucide-react';
 import { FREQUENT_CONTACTS } from '../data/mockData';
-import { calcularRiesgoIA, buscarDestinatarioAPI } from '../services/aiFraudEngine';
+import { calcularRiesgoIA, buscarDestinatarioAPI, obtenerGeoActualAPI } from '../services/aiFraudEngine';
+
+// Catálogo de Nodos Híbridos de Geolocalización (Incremento 3)
+const SIMULATION_NODES = {
+  REAL: {
+    id: 'REAL',
+    name: 'Ubicación Real Detectada',
+    shortName: 'Real (IP/GPS)',
+    lat: -16.409047,
+    lng: -71.537451,
+    city: 'Arequipa',
+    country: 'Perú'
+  },
+  LA_JOYA: {
+    id: 'LA_JOYA',
+    name: 'Otro Distrito (+25 km - La Joya/Yura)',
+    shortName: 'La Joya (+25 km)',
+    lat: -16.592500,
+    lng: -71.916700,
+    city: 'La Joya',
+    country: 'Perú'
+  },
+  LIMA: {
+    id: 'LIMA',
+    name: 'Lima Metropolitana (+1,010 km)',
+    shortName: 'Lima (+1,010 km)',
+    lat: -12.046374,
+    lng: -77.042793,
+    city: 'Lima',
+    country: 'Perú'
+  },
+  MIAMI: {
+    id: 'MIAMI',
+    name: 'Miami VPN (+4,500 km)',
+    shortName: 'Miami VPN (+4,500 km)',
+    lat: 25.761681,
+    lng: -80.191788,
+    city: 'Miami',
+    country: 'Estados Unidos'
+  }
+};
 
 export default function TransferScreen({
   user,
@@ -51,9 +94,84 @@ export default function TransferScreen({
   // Panel de pruebas para demostración (colapsado por defecto para vista 100% real)
   const [isDemoPanelOpen, setIsDemoPanelOpen] = useState(false);
   const [selectedTime, setSelectedTime] = useState('14:30'); // '14:30' | '03:45 AM'
-  const [selectedLocation, setSelectedLocation] = useState('Arequipa'); // 'Arequipa' | 'Inusual / IP Extranjera'
-  
+
+  // Selector Híbrido de Geolocalización (Incremento 3)
+  const [selectedNodeKey, setSelectedNodeKey] = useState('REAL');
+  const [detectedGeo, setDetectedGeo] = useState({
+    ip: '127.0.0.1',
+    city: 'Arequipa',
+    region: 'Arequipa',
+    country: 'Perú',
+    lat: -16.409047,
+    lng: -71.537451,
+    isGps: false,
+    source: 'loading'
+  });
+  const [isDetectingGps, setIsDetectingGps] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState('');
+  const [demoDeltaMinutes, setDemoDeltaMinutes] = useState(null);
+
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Paso 1: Consultar IP real y GeoIP al montar
+  useEffect(() => {
+    let isMounted = true;
+    obtenerGeoActualAPI().then((res) => {
+      if (!isMounted || !res?.geo) return;
+      setDetectedGeo({
+        ip: res.client_ip || res.geo.ip || '127.0.0.1',
+        city: res.geo.city || 'Arequipa',
+        region: res.geo.region || 'Arequipa',
+        country: res.geo.country || 'Perú',
+        lat: typeof res.geo.lat === 'number' ? res.geo.lat : -16.409047,
+        lng: typeof res.geo.lng === 'number' ? res.geo.lng : -71.537451,
+        isGps: false,
+        source: res.geo.source || 'ip-api'
+      });
+    }).catch((err) => {
+      console.warn('[GuardianPay] Geo IP fallback:', err);
+    });
+    return () => { isMounted = false; };
+  }, []);
+
+  const handleRequestGps = () => {
+    if (!navigator.geolocation) {
+      setGpsStatus('Navegador sin soporte de geolocalización.');
+      return;
+    }
+    setIsDetectingGps(true);
+    setGpsStatus('Buscando satélites GPS...');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setIsDetectingGps(false);
+        setDetectedGeo(prev => ({
+          ...prev,
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          isGps: true,
+          source: 'html5_gps'
+        }));
+        setSelectedNodeKey('REAL');
+        setGpsStatus(`GPS Activo (±${Math.round(pos.coords.accuracy || 10)}m)`);
+      },
+      (err) => {
+        setIsDetectingGps(false);
+        setGpsStatus('GPS no disponible (usa GeoIP base)');
+        console.warn('GPS permiso denegado:', err.message);
+      },
+      { timeout: 8000, enableHighAccuracy: true }
+    );
+  };
+
+  const currentNode = SIMULATION_NODES[selectedNodeKey] || SIMULATION_NODES.REAL;
+  const activeLat = selectedNodeKey === 'REAL' ? detectedGeo.lat : currentNode.lat;
+  const activeLng = selectedNodeKey === 'REAL' ? detectedGeo.lng : currentNode.lng;
+  const activeLocationStr = selectedNodeKey === 'REAL'
+    ? `${detectedGeo.city} (${detectedGeo.isGps ? 'GPS' : (detectedGeo.ip === '127.0.0.1' ? 'Local' : 'IP Real')})`
+    : currentNode.name;
+  const isAnomalousLocation = selectedNodeKey !== 'REAL';
+  // Bloqueo estricto (>= 20 km) cuando hay GPS real o se selecciona un nodo VPN/simulado de la demo
+  const isStrictGeo = isAnomalousLocation || detectedGeo.isGps;
 
   // Efecto: Cuando el celular tiene 9 dígitos, consultar MySQL automáticamente
   useEffect(() => {
@@ -102,17 +220,26 @@ export default function TransferScreen({
     ? Boolean(recipientData.is_frequent) 
     : FREQUENT_CONTACTS.some(c => c.phone === recipientPhone);
 
+  const onInputChangeRef = useRef(onInputChange);
+  useEffect(() => {
+    onInputChangeRef.current = onInputChange;
+  }, [onInputChange]);
+
   // Sync with parent for live desktop telemetry
   useEffect(() => {
-    if (onInputChange) {
-      onInputChange({
+    if (onInputChangeRef.current) {
+      onInputChangeRef.current({
         monto: parseFloat(amount) || 0,
         selectedTime,
         isFrequentContact,
-        selectedLocation
+        selectedLocation: activeLocationStr,
+        latitude: activeLat,
+        longitude: activeLng,
+        clientIp: detectedGeo.ip,
+        isGps: isStrictGeo
       });
     }
-  }, [amount, selectedTime, isFrequentContact, selectedLocation, onInputChange]);
+  }, [amount, selectedTime, isFrequentContact, activeLocationStr, activeLat, activeLng, detectedGeo.ip, isStrictGeo]);
 
   const fallbackUserAvg = user?.phone === '971889922' ? 30.0 : (user?.phone === '987654321' ? 118.04 : 80.0);
   const userAvg = typeof user?.avg_monto === 'number' && user.avg_monto > 0 ? user.avg_monto : fallbackUserAvg;
@@ -124,7 +251,7 @@ export default function TransferScreen({
     monto: numAmount,
     hora: selectedTime,
     esContactoNuevo: !isFrequentContact,
-    esUbicacionInusual: selectedLocation !== 'Arequipa',
+    esUbicacionInusual: isAnomalousLocation,
     userAvgMonto: userAvg
   });
 
@@ -145,16 +272,28 @@ export default function TransferScreen({
     setAmount('25.00');
     setRecipientPhone('981234567'); // Lucía Gómez (registrada en agenda)
     setSelectedTime('14:30');
-    setSelectedLocation('Arequipa');
+    setSelectedNodeKey('REAL');
+    setDemoDeltaMinutes(null);
+    setErrorMsg('');
+  };
+
+  // Atajo: Cargar Demostración de Viaje Imposible para el Jurado
+  const handleLoadImpossibleTravelScenario = () => {
+    setAmount('150.00');
+    setRecipientPhone('981234567');
+    setSelectedTime('14:32');
+    setSelectedNodeKey('LA_JOYA');
+    setDemoDeltaMinutes(1);
     setErrorMsg('');
   };
 
   // Atajo: Cargar Escenario de Fraude
   const handleLoadFraudScenario = () => {
     setAmount('480.00');
-    setRecipientPhone('970203193'); // Número no registrado (nuevo contacto)
+    setRecipientPhone('993441122'); // Santiago Mendizabal (contacto no frecuente registrado)
     setSelectedTime('03:45 AM');
-    setSelectedLocation('Inusual / IP Extranjera');
+    setSelectedNodeKey('MIAMI');
+    setDemoDeltaMinutes(1);
     setErrorMsg('');
   };
 
@@ -188,14 +327,19 @@ export default function TransferScreen({
       return;
     }
 
-    // Pass data to execution flow
+    // Pass data to execution flow with real coordinates & IP
     onConfirmTransfer({
       recipientPhone,
       recipientName: recipientData.name,
       amount: numAmount,
       isFrequentContact,
       selectedTime,
-      selectedLocation,
+      selectedLocation: activeLocationStr,
+      latitude: activeLat,
+      longitude: activeLng,
+      clientIp: detectedGeo.ip,
+      isGps: isStrictGeo,
+      simulatedDeltaMinutes: demoDeltaMinutes,
       riskResult: currentRisk
     });
   };
@@ -461,21 +605,32 @@ export default function TransferScreen({
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedLocation('Arequipa')}
-                      className={`p-2 rounded-lg font-bold border text-[11px] ${selectedLocation === 'Arequipa' ? 'bg-yape-700 border-mint text-white' : 'bg-white/5 border-white/10'}`}
-                    >
-                      📍 Arequipa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedLocation('Inusual / IP Extranjera')}
-                      className={`p-2 rounded-lg font-bold border text-[11px] ${selectedLocation === 'Inusual / IP Extranjera' ? 'bg-red-900 border-red-500 text-red-200' : 'bg-white/5 border-white/10'}`}
-                    >
-                      🌐 IP Extranjera
-                    </button>
+                    {Object.values(SIMULATION_NODES).map((node) => (
+                      <button
+                        key={node.id}
+                        type="button"
+                        onClick={() => setSelectedNodeKey(node.id)}
+                        className={`p-2 rounded-lg font-bold border text-[11px] ${
+                          selectedNodeKey === node.id
+                            ? node.id === 'REAL'
+                              ? 'bg-yape-700 border-mint text-white'
+                              : 'bg-red-900 border-red-500 text-red-200'
+                            : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {node.id === 'REAL' ? '📍' : '🌐'} {node.shortName}
+                      </button>
+                    ))}
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleRequestGps}
+                    disabled={isDetectingGps}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                    <span>{isDetectingGps ? 'Detectando GPS...' : (gpsStatus || 'Activar GPS Real (HTML5)')}</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -604,10 +759,10 @@ export default function TransferScreen({
                   <b className="font-mono">{!isFrequentContact ? '+32.8% (Nuevo)' : '0% (Frecuente)'}</b>
                 </div>
                 <div className={`p-2 rounded-xl flex items-center justify-between border ${
-                  selectedLocation !== 'Arequipa' ? 'bg-red-50 border-red-200 text-red-900' : 'bg-slate-50 border-slate-100 text-slate-600'
+                  isAnomalousLocation ? 'bg-red-50 border-red-200 text-red-900' : 'bg-slate-50 border-slate-100 text-slate-600'
                 }`}>
-                  <span>Geolocalización / IP</span>
-                  <b className="font-mono">{selectedLocation !== 'Arequipa' ? '+25.0%' : '0%'}</b>
+                  <span>Geolocalización / IP ({activeLocationStr})</span>
+                  <b className="font-mono">{isAnomalousLocation ? '+25.0%' : '0%'}</b>
                 </div>
               </div>
             </div>
@@ -652,46 +807,68 @@ export default function TransferScreen({
               </div>
 
               <div>
-                <span className="text-[11px] text-slate-300 font-semibold block mb-1.5">Simular Ubicación / IP:</span>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[11px] text-slate-300 font-semibold">Ubicación Híbrida (GeoIP / GPS / Salto):</span>
                   <button
                     type="button"
-                    onClick={() => setSelectedLocation('Arequipa')}
-                    className={`p-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      selectedLocation === 'Arequipa' ? 'bg-yape-700 border-mint text-white' : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                    }`}
+                    onClick={handleRequestGps}
+                    disabled={isDetectingGps}
+                    className="text-[10px] px-2 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold flex items-center gap-1 cursor-pointer"
                   >
-                    📍 Arequipa (Habitual)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedLocation('Inusual / IP Extranjera')}
-                    className={`p-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      selectedLocation === 'Inusual / IP Extranjera' ? 'bg-red-900/80 border-red-500 text-red-200' : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    🌐 IP Extranjera
+                    <Crosshair className="w-3 h-3" />
+                    <span>{isDetectingGps ? 'GPS...' : 'Usar GPS'}</span>
                   </button>
                 </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {Object.values(SIMULATION_NODES).map((node) => (
+                    <button
+                      key={node.id}
+                      type="button"
+                      onClick={() => setSelectedNodeKey(node.id)}
+                      className={`p-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer text-left ${
+                        selectedNodeKey === node.id
+                          ? node.id === 'REAL'
+                            ? 'bg-yape-700 border-mint text-white'
+                            : 'bg-red-900/80 border-red-500 text-red-200'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {node.id === 'REAL' ? '📍' : '🌐'} {node.shortName}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-400 mt-1.5 font-mono">
+                  IP: {detectedGeo.ip} | Coord: {activeLat.toFixed(4)}, {activeLng.toFixed(4)} {gpsStatus ? `| ${gpsStatus}` : ''}
+                </p>
               </div>
 
               {/* Atajos Rápidos */}
-              <div className="pt-2 border-t border-white/10 grid grid-cols-2 gap-2">
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadNormalScenario}
+                    className="py-2.5 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-mint" />
+                    <span>Escenario Normal</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadFraudScenario}
+                    className="py-2.5 px-3 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 text-red-400" />
+                    <span>Escenario Fraude</span>
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={handleLoadNormalScenario}
-                  className="py-2.5 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  onClick={handleLoadImpossibleTravelScenario}
+                  className="w-full py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                 >
-                  <Zap className="w-3.5 h-3.5 text-mint" />
-                  <span>Escenario Normal</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoadFraudScenario}
-                  className="py-2.5 px-3 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5 text-red-400" />
-                  <span>Escenario Fraude</span>
+                  <Compass className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Demo Jurado: Viaje Imposible (+25 km en 1 min)</span>
                 </button>
               </div>
 

@@ -27,10 +27,31 @@ def asegurar_columnas_biometria():
     except Exception as ex:
         print(f"[INFO] Verificación de columnas de biometría: {ex}")
 
+def asegurar_columnas_geo():
+    """Verifica y añade automáticamente las columnas de geolocalización (Incremento 3) en transferencias."""
+    if engine.dialect.name != "mysql":
+        return
+    columnas_geo = [
+        ("latitude", "DOUBLE NULL COMMENT 'Latitud real o simulada de la transacción'"),
+        ("longitude", "DOUBLE NULL COMMENT 'Longitud real o simulada de la transacción'"),
+        ("ip_address", "VARCHAR(45) NULL COMMENT 'Dirección IP del cliente'")
+    ]
+    try:
+        with engine.begin() as conn:
+            for nombre_col, definicion in columnas_geo:
+                try:
+                    conn.execute(text(f"ALTER TABLE `transferencias` ADD COLUMN `{nombre_col}` {definicion};"))
+                    print(f"[OK] Columna '{nombre_col}' añadida automáticamente a 'transferencias'.")
+                except Exception:
+                    pass
+    except Exception as ex:
+        print(f"[INFO] Verificación de columnas geo: {ex}")
+
 def init_db():
     print("[INFO] Creando tablas en MySQL guardianpay_db...")
     Base.metadata.create_all(bind=engine)
     asegurar_columnas_biometria()
+    asegurar_columnas_geo()
     
     db = SessionLocal()
     try:

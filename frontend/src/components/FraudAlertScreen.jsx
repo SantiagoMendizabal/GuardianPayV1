@@ -14,6 +14,7 @@ import {
   TrendingUp,
   Cpu
 } from 'lucide-react';
+import ImpossibleTravelMap from './ImpossibleTravelMap';
 
 export default function FraudAlertScreen({
   transaction,
@@ -32,6 +33,8 @@ export default function FraudAlertScreen({
     score = 92,
     activeAnomalies = []
   } = riskResult || {};
+
+  const travelData = transaction?.impossibleTravelData || riskResult?.impossibleTravelData;
 
   return (
     <div className="flex-1 flex flex-col justify-between bg-gradient-to-b from-slate-950 via-[#1f0606] to-slate-950 text-white animate-fade-in p-5 overflow-y-auto">
@@ -87,6 +90,11 @@ export default function FraudAlertScreen({
           </span>
         </div>
 
+        {/* Mapa Interactivo Leaflet cuando hay Viaje Imposible (Incremento 3) */}
+        {travelData && travelData.impossible_travel && (
+          <ImpossibleTravelMap travelData={travelData} />
+        )}
+
         {/* Anomalies Detected Details */}
         <div className="bg-white/5 border border-white/10 rounded-2xl p-3 text-left space-y-2">
           <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
@@ -109,7 +117,7 @@ export default function FraudAlertScreen({
               ))
             ) : (
               <div className="text-xs text-slate-300">
-                • Monto elevado (S/ {amount}) fuera de horario habitual (madrugada) a cuenta nueva no frecuente.
+                • Monto elevado (S/ {Math.abs(Number(amount) || 0).toFixed(2)}) fuera de horario habitual (madrugada) a cuenta nueva no frecuente.
               </div>
             )}
           </div>

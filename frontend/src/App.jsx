@@ -107,7 +107,11 @@ export default function App() {
       return;
     }
 
-    const { amount, selectedTime, isFrequentContact, selectedLocation, recipientPhone, recipientName } = txPayload;
+    const {
+      amount, selectedTime, isFrequentContact, selectedLocation,
+      recipientPhone, recipientName,
+      latitude, longitude, clientIp, isGps, simulatedDeltaMinutes
+    } = txPayload;
 
     setLiveInputs({
       monto: amount,
@@ -120,21 +124,27 @@ export default function App() {
     setIsEvaluating(true);
 
     try {
-      // Llamada atómica al backend MySQL con Random Forest
-      const [backendRes] = await Promise.all([
-        ejecutarTransferenciaAPI({
-          senderPhone: user.phone,
-          recipientPhone,
-          amount,
-          hora: selectedTime,
-          location: selectedLocation,
-          forceApprove: false
-        }),
-        new Promise((resolve) => setTimeout(resolve, 1100))
-      ]);
+      // FIX: Se elimina el Promise.all con setTimeout(1100) que creaba race condition.
+      // Ahora esperamos directamente la respuesta real del backend.
+      // El EvaluatingOverlay ya NO cierra solo — App.jsx cierra cuando llega backendRes.
+      const backendRes = await ejecutarTransferenciaAPI({
+        senderPhone: user.phone,
+        recipientPhone,
+        amount,
+        hora: selectedTime,
+        location: selectedLocation,
+        forceApprove: false,
+        latitude,
+        longitude,
+        clientIp,
+        isGps,
+        simulatedDeltaMinutes
+      });
 
       if (backendRes.is_blocked) {
         // Interceptado por alta probabilidad de fraude (>= 70%) -> Exigir desafío biométrico
+        const travelData = backendRes.impossible_travel_data || null;
+        const enhancedRisk = { ...backendRes.risk_result, impossibleTravelData: travelData };
         const pending = {
           id: `tx-pending-${Date.now()}`,
           title: `Transferencia a ${recipientName || 'Destinatario'}`,
@@ -147,20 +157,26 @@ export default function App() {
           riskScore: backendRes.risk_result?.score || 75.0,
           status: "bloqueado",
           type: "egreso",
+          impossibleTravelData: travelData,
           payloadForApproval: {
             senderPhone: user.phone,
             recipientPhone,
             amount,
             hora: selectedTime,
             location: selectedLocation,
-            forceApprove: true
+            forceApprove: true,
+            latitude,
+            longitude,
+            clientIp,
+            isGps,
+            simulatedDeltaMinutes
           }
         };
 
         pendingTxRef.current = pending;
-        riskResultRef.current = backendRes.risk_result;
+        riskResultRef.current = enhancedRisk;
         setPendingTx(pending);
-        setRiskResult(backendRes.risk_result);
+        setRiskResult(enhancedRisk);
         setIsEvaluating(false);
         setCurrentScreen('FRAUD_ALERT');
         return;
@@ -168,11 +184,13 @@ export default function App() {
 
       if (backendRes.success) {
         // Transferencia completada atómicamente en MySQL
-        const completedTx = backendRes.transaction;
+        const travelData = backendRes.impossible_travel_data || null;
+        const completedTx = { ...backendRes.transaction, impossibleTravelData: travelData };
+        const enhancedRisk = { ...backendRes.risk_result, impossibleTravelData: travelData };
         pendingTxRef.current = completedTx;
-        riskResultRef.current = backendRes.risk_result;
+        riskResultRef.current = enhancedRisk;
         setPendingTx(completedTx);
-        setRiskResult(backendRes.risk_result);
+        setRiskResult(enhancedRisk);
         setIsEvaluating(false);
 
         // Actualizar saldo emisor en tiempo real desde MySQL
@@ -411,7 +429,7 @@ export default function App() {
             user={user}
             onBack={() => setCurrentScreen('DASHBOARD')}
             onConfirmTransfer={handleConfirmTransfer}
-            onInputChange={(inputs) => setLiveInputs(inputs)}
+            onInputChange={setLiveInputs}
           />
         )}
 
@@ -458,7 +476,8 @@ export default function App() {
       {/* Biometric Face Scan Modal (2s Simulation) */}
       {isBiometricScanOpen && (
         <BiometricModal 
-          user={user} 
+          user={user}
+          pendingTx={pendingTx}
           onComplete={handleBiometricComplete} 
           onCancel={() => setIsBiometricScanOpen(false)}
           onTransactionBlocked={handleTransactionBlocked}

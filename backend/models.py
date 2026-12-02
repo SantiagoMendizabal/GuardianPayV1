@@ -64,6 +64,9 @@ class Transaction(Base):
     amount = Column(Float, nullable=False)
     time_str = Column(String(20), nullable=False)
     location_str = Column(String(60), default="Arequipa")
+    latitude = Column(Float, nullable=True)
+    longitude = Column(Float, nullable=True)
+    ip_address = Column(String(45), nullable=True)
     is_frequent_contact = Column(Boolean, default=True)
     risk_score = Column(Float, nullable=False)
     risk_level = Column(String(20), nullable=False)
@@ -89,6 +92,10 @@ class Transaction(Base):
             "recipient": counterpart.name if counterpart else "Destinatario",
             "recipientPhone": counterpart.phone if counterpart else "",
             "date": f"Hoy, {self.time_str.replace(' AM', '').replace(' PM', '')}",
+            "location": self.location_str,
+            "latitude": self.latitude,
+            "longitude": self.longitude,
+            "ipAddress": self.ip_address,
             "riskScore": self.risk_score,
             "riskLevel": self.risk_level,
             "status": self.status.lower(),
