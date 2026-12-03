@@ -380,7 +380,8 @@ export async function ejecutarTransferenciaAPI({
   longitude = null,
   clientIp = null,
   isGps = false,
-  simulatedDeltaMinutes = null
+  simulatedDeltaMinutes = null,
+  ignoreVelocity = false
 }) {
   const payload = {
     sender_phone: senderPhone,
@@ -393,6 +394,7 @@ export async function ejecutarTransferenciaAPI({
     longitude: typeof longitude === 'number' ? longitude : null,
     client_ip: clientIp,
     is_gps: Boolean(isGps),
+    ignore_velocity: Boolean(ignoreVelocity),
     ...(typeof simulatedDeltaMinutes === 'number' && simulatedDeltaMinutes > 0
       ? { simulated_delta_minutes: simulatedDeltaMinutes }
       : {})
@@ -662,6 +664,35 @@ export async function obtenerEstadisticasDashboardAPI() {
       isFallback: true,
       error: error.message || "Error de conexión con el backend",
       data: null
+    };
+  }
+}
+
+/**
+ * Actualiza los datos editables del perfil de usuario (PUT /api/v1/auth/profile)
+ */
+export async function actualizarPerfilAPI({ phone, name, email, birthDate }) {
+  try {
+    const res = await axios.put(`${API_BASE_URL}/api/v1/auth/profile`, {
+      phone,
+      name,
+      email,
+      birth_date: birthDate || null
+    }, {
+      timeout: 5000,
+      headers: { 'Content-Type': 'application/json' }
+    });
+    return res.data;
+  } catch (error) {
+    if (error.response && error.response.data) {
+      return {
+        success: false,
+        error: error.response.data.detail || 'Error al actualizar perfil.'
+      };
+    }
+    return {
+      success: false,
+      error: 'No se pudo conectar con el servidor para guardar el perfil.'
     };
   }
 }

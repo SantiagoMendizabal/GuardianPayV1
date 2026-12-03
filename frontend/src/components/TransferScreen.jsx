@@ -110,6 +110,7 @@ export default function TransferScreen({
   const [isDetectingGps, setIsDetectingGps] = useState(false);
   const [gpsStatus, setGpsStatus] = useState('');
   const [demoDeltaMinutes, setDemoDeltaMinutes] = useState(null);
+  const [ignoreVelocity, setIgnoreVelocity] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -340,6 +341,7 @@ export default function TransferScreen({
       clientIp: detectedGeo.ip,
       isGps: isStrictGeo,
       simulatedDeltaMinutes: demoDeltaMinutes,
+      ignoreVelocity,
       riskResult: currentRisk
     });
   };
@@ -631,6 +633,18 @@ export default function TransferScreen({
                     <Crosshair className="w-3.5 h-3.5" />
                     <span>{isDetectingGps ? 'Detectando GPS...' : (gpsStatus || 'Activar GPS Real (HTML5)')}</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setIgnoreVelocity(!ignoreVelocity)}
+                    className={`w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer ${
+                      ignoreVelocity
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-white/5 border-white/10 text-slate-300'
+                    }`}
+                  >
+                    <span>Regla Ráfaga (3+ tx / 15 min)</span>
+                    <span>{ignoreVelocity ? 'Desactivada (Pruebas)' : 'Activa (Real)'}</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -869,6 +883,20 @@ export default function TransferScreen({
                 >
                   <Compass className="w-3.5 h-3.5 text-amber-400" />
                   <span>Demo Jurado: Viaje Imposible (+25 km en 1 min)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIgnoreVelocity(!ignoreVelocity)}
+                  className={`w-full py-2 px-3 rounded-xl border text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer ${
+                    ignoreVelocity
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                      : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  <span>Regla Ráfaga (Velocity 15m):</span>
+                  <span className={ignoreVelocity ? 'text-mint' : 'text-amber-300'}>
+                    {ignoreVelocity ? 'Desactivada (Pruebas)' : 'Activa (Real)'}
+                  </span>
                 </button>
               </div>
 

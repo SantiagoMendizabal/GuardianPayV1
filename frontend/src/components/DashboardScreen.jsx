@@ -15,7 +15,8 @@ import {
   ScanFace,
   BarChart3,
   LockOpen,
-  AlertTriangle
+  AlertTriangle,
+  Pencil
 } from 'lucide-react';
 
 export default function DashboardScreen({
@@ -27,7 +28,8 @@ export default function DashboardScreen({
   isInspectorOpen,
   onToggleInspector,
   onOpenBiometricEnroll,
-  onUnblockAccount
+  onUnblockAccount,
+  onOpenProfile
 }) {
   // En Yape el saldo inicia oculto por defecto para mayor privacidad
   const [showBalance, setShowBalance] = useState(false);
@@ -40,17 +42,25 @@ export default function DashboardScreen({
         
         {/* User Info Bar */}
         <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-mint text-slate-950 font-black text-sm flex items-center justify-center border-2 border-white/20">
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            title="Editar perfil y correo Gmail"
+            className="flex items-center gap-3 text-left group cursor-pointer rounded-2xl pr-2 py-0.5 hover:bg-white/10 transition-colors"
+          >
+            <div className="relative w-10 h-10 rounded-full bg-mint text-slate-950 font-black text-sm flex items-center justify-center border-2 border-white/20 group-hover:ring-2 group-hover:ring-white/50 transition-all">
               {user.avatar || "AL"}
+              <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white text-yape-700 flex items-center justify-center shadow-xs">
+                <Pencil className="w-2.5 h-2.5" />
+              </span>
             </div>
             <div>
               <div className="text-[11px] text-yape-200 font-medium">
-                Hola, bienvenido
+                Hola, bienvenido · Editar perfil
               </div>
               <h2 className="text-base font-bold tracking-tight text-white">{user.name}</h2>
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-2">
             <button

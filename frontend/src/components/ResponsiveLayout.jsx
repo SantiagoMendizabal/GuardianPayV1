@@ -28,7 +28,8 @@ import {
   Settings,
   BarChart3,
   ScanFace,
-  LockOpen
+  LockOpen,
+  Pencil
 } from 'lucide-react';
 
 export default function ResponsiveLayout({
@@ -42,6 +43,7 @@ export default function ResponsiveLayout({
   onUpdateInput,
   onOpenBiometricEnroll,
   onUnblockAccount,
+  onOpenProfile,
   children
 }) {
   const [showDesktopBalance, setShowDesktopBalance] = useState(false);
@@ -246,15 +248,23 @@ export default function ResponsiveLayout({
                   </button>
                 )}
 
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-full bg-yape-700 text-white font-extrabold text-xs flex items-center justify-center shadow-xs">
+                <button
+                  type="button"
+                  onClick={onOpenProfile}
+                  title="Editar perfil y correo Gmail"
+                  className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-all cursor-pointer group"
+                >
+                  <div className="relative w-9 h-9 rounded-full bg-yape-700 text-white font-extrabold text-xs flex items-center justify-center shadow-xs group-hover:ring-2 group-hover:ring-yape-400">
                     {user.avatar || "AL"}
+                    <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-mint text-slate-950 flex items-center justify-center shadow-xs">
+                      <Pencil className="w-2 h-2" />
+                    </span>
                   </div>
                   <div className="text-right">
                     <div className="text-xs font-bold text-slate-800">{user.name}</div>
-                    <div className="text-[10px] text-slate-400 font-medium">Banca Activa</div>
+                    <div className="text-[10px] text-yape-700 font-semibold">Editar perfil · Gmail</div>
                   </div>
-                </div>
+                </button>
 
                 <button
                   onClick={onLogout}

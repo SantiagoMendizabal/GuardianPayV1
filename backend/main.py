@@ -192,6 +192,14 @@ class TransferExecutionRequest(BaseModel):
     client_ip: Optional[str] = Field(None, example="190.237.12.45", description="IP del cliente detectada en frontend")
     is_gps: Optional[bool] = Field(False, description="True si las coordenadas provienen del GPS del navegador")
     simulated_delta_minutes: Optional[float] = Field(None, description="Delta simulado en minutos para demostración de viaje imposible")
+    ignore_velocity: Optional[bool] = Field(False, description="Desactiva temporalmente la regla de ráfaga en 15 min para pruebas")
+
+
+class UpdateProfileRequest(BaseModel):
+    phone: str = Field(..., min_length=9, max_length=9, description="Teléfono celular del usuario")
+    name: str = Field(..., min_length=3, max_length=120, description="Nombre completo del titular")
+    email: Optional[str] = Field("", description="Correo electrónico para alertas y comprobantes")
+    birth_date: Optional[str] = Field(None, description="Fecha de nacimiento AAAA-MM-DD")
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +517,41 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
     }
 
 
+@app.put("/api/v1/auth/profile")
+@app.put("/api/v1/users/profile")
+def update_user_profile(payload: UpdateProfileRequest, db: Session = Depends(get_db)):
+    """Actualiza nombre, correo electrónico de alertas y fecha de nacimiento en MySQL."""
+    user = db.query(User).filter(User.phone == payload.phone.strip()).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+    clean_name = " ".join(payload.name.strip().split())
+    if len(clean_name) < 3:
+        raise HTTPException(status_code=400, detail="El nombre debe tener al menos 3 caracteres.")
+
+    clean_email = (payload.email or "").strip()
+    if clean_email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean_email):
+        raise HTTPException(status_code=400, detail="Ingresa un correo electrónico válido.")
+
+    name_parts = [p for p in clean_name.split(" ") if p]
+    avatar = (name_parts[0][0] + name_parts[1][0]).upper() if len(name_parts) >= 2 else clean_name[:2].upper()
+
+    user.name = clean_name
+    user.avatar = avatar
+    user.email = clean_email
+    if payload.birth_date is not None and payload.birth_date.strip():
+        user.birth_date = payload.birth_date.strip()
+
+    db.commit()
+    db.refresh(user)
+
+    return {
+        "success": True,
+        "message": "Perfil actualizado correctamente.",
+        "user": user.to_dict()
+    }
+
+
 @app.get("/api/v1/users/lookup")
 @app.get("/api/v1/usuarios/lookup")
 def lookup_recipient(
@@ -668,7 +711,7 @@ def execute_transfer(
         Transaction.created_at >= fifteen_min_ago,
         Transaction.status == "COMPLETADO"
     ).all()
-    velocity_count_15m = len(recent_15m_tx)
+    velocity_count_15m = 0 if payload.ignore_velocity else len(recent_15m_tx)
 
     # 4.2 Promedio histórico de montos del usuario
     all_past_tx = db.query(Transaction).filter(

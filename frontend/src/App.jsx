@@ -8,6 +8,7 @@ import VoucherScreen from './components/VoucherScreen';
 import FraudAlertScreen from './components/FraudAlertScreen';
 import BiometricModal from './components/BiometricModal';
 import BiometricEnrollModal from './components/BiometricEnrollModal';
+import ProfileModal from './components/ProfileModal';
 import AiInspectorDrawer from './components/AiInspectorDrawer';
 import DashboardAuditoria from './components/DashboardAuditoria';
 import { INITIAL_USER, INITIAL_TRANSACTIONS } from './data/mockData';
@@ -28,6 +29,7 @@ export default function App() {
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [isBiometricScanOpen, setIsBiometricScanOpen] = useState(false);
   const [isEnrollOpen, setIsEnrollOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   // Current Transaction Payload & AI Result
   const [pendingTx, setPendingTx] = useState(null);
@@ -110,7 +112,7 @@ export default function App() {
     const {
       amount, selectedTime, isFrequentContact, selectedLocation,
       recipientPhone, recipientName,
-      latitude, longitude, clientIp, isGps, simulatedDeltaMinutes
+      latitude, longitude, clientIp, isGps, simulatedDeltaMinutes, ignoreVelocity
     } = txPayload;
 
     setLiveInputs({
@@ -138,7 +140,8 @@ export default function App() {
         longitude,
         clientIp,
         isGps,
-        simulatedDeltaMinutes
+        simulatedDeltaMinutes,
+        ignoreVelocity
       });
 
       if (backendRes.is_blocked) {
@@ -169,7 +172,8 @@ export default function App() {
             longitude,
             clientIp,
             isGps,
-            simulatedDeltaMinutes
+            simulatedDeltaMinutes,
+            ignoreVelocity
           }
         };
 
@@ -394,6 +398,7 @@ export default function App() {
         onUpdateInput={(key, val) => setLiveInputs(prev => ({ ...prev, [key]: val }))}
         onOpenBiometricEnroll={() => setIsEnrollOpen(true)}
         onUnblockAccount={handleUnblockAccount}
+        onOpenProfile={() => setIsProfileOpen(true)}
       >
         {/* 1. Login Screen */}
         {currentScreen === 'LOGIN' && (
@@ -412,6 +417,7 @@ export default function App() {
             onToggleInspector={() => setIsInspectorOpen(!isInspectorOpen)}
             onOpenBiometricEnroll={() => setIsEnrollOpen(true)}
             onUnblockAccount={handleUnblockAccount}
+            onOpenProfile={() => setIsProfileOpen(true)}
           />
         )}
 
@@ -485,6 +491,17 @@ export default function App() {
           onOpenEnroll={() => {
             setIsBiometricScanOpen(false);
             setIsEnrollOpen(true);
+          }}
+        />
+      )}
+
+      {/* Profile Edit Modal (Nombre, Correo Gmail, Fecha Nacimiento) */}
+      {isProfileOpen && (
+        <ProfileModal
+          user={user}
+          onClose={() => setIsProfileOpen(false)}
+          onUpdated={(updatedUser) => {
+            setUser(prev => ({ ...prev, ...updatedUser }));
           }}
         />
       )}
