@@ -63,7 +63,7 @@ def init_db():
                     name="Anthony Luque",
                     phone="987654321",
                     birth_date="1999-08-24",
-                    email="anthony.luque@guardianpay.pe",
+                    email="luqueanthony2005@gmail.com",
                     pin="123456",
                     balance=1000000.0,
                     account_number="193-482910-0-21",
