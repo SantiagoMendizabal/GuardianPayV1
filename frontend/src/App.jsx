@@ -60,6 +60,9 @@ export default function App() {
     setUser({
       name: userData.name || "Usuario",
       phone: userData.phone || "",
+      dni: userData.dni || "",
+      email: userData.email || "",
+      birth_date: userData.birth_date || "",
       balance: typeof userData.balance === 'number' ? userData.balance : 500.0,
       accountNumber: userData.accountNumber || userData.account_number || "193-000000-0-00",
       avatar: userData.avatar || "AL",
