@@ -237,7 +237,7 @@ def compute_ai_risk(
         "es_madrugada": es_madrugada,
         "es_contacto_nuevo": es_contacto,
         "es_ubicacion_inusual": es_ubicacion,
-        "saldo_previo": min(float(saldo_val), 4500.0),
+        "saldo_previo": min(float(saldo_val), 2500.0),
         "intentos_fallidos": intentos_val
     }])[features_list]
 
